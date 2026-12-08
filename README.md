@@ -32,6 +32,12 @@ To pull in later changes:
 | [thesis-review](skills/thesis-review/) | Reviewer/supervisor opinions for engineering and master's theses (WIMIIP AGH) |
 | [thesis-title-polish](skills/thesis-title-polish/) | Reformulate a Polish thesis title to the `[WHAT] + [DOMAIN] + [HOW] + [WHY]` schema |
 
+### Presentations
+
+| Skill | Description |
+|-------|-------------|
+| [bento](skills/bento/) | Build, edit, validate and export Bento Slides (`.bento.html`) decks: JSON deck source, PNG renders, PDF export, fonts with Polish glyphs |
+
 ### Refactoring & code quality
 
 | Skill | Description |
