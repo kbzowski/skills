@@ -4,14 +4,17 @@ description: >
   Runs a disciplined dependency update for any language and package manager
   (npm/pnpm/yarn/bun, uv/poetry/pip, cargo, go, maven/gradle, dotnet, composer,
   bundler, pub, ...). Detects languages, package managers and monorepo projects
-  first and asks when anything is unclear, checks why versions are pinned,
+  first and asks when anything is unclear, optionally updates the environment
+  (runtimes like Node or Python, Docker and Compose images like Postgres, CI)
+  everywhere it is declared, checks why versions are pinned,
   researches every changelog with dedicated agents, puts security fixes first,
   categorizes patch/minor/major, verifies breaking-change claims against the
   code, applies updates grouped by type, verifies with lint, build, typecheck,
   unit and targeted E2E, and commits per group. Use when the user wants to
   update, bump or upgrade dependencies or packages, says "aktualizuj
-  zaleznosci", "zaktualizuj paczki", "update dependencies", "bump deps",
-  "update to latest", "--latest", or asks what is outdated.
+  zaleznosci", "zaktualizuj paczki", "zaktualizuj srodowisko", "podbij node",
+  "update dependencies", "bump deps", "update to latest", "--latest",
+  "upgrade node/postgres", or asks what is outdated.
 ---
 
 # Dependency Update Pipeline
@@ -42,6 +45,7 @@ Copy this checklist and tick it off as you go:
 ```
 Update progress:
 - [ ] Phase 0: units detected (path · language · manager · lockfile), scope confirmed
+- [ ] Phase 0b: environment inventoried, targets chosen, applied, verified, committed (or skipped)
 - [ ] Phase 1: outdated + audit run, packages categorized, every pin's reason found
 - [ ] Phase 2: changelog agents dispatched and returned
 - [ ] Phase 3: breaking-change claims verified in code
@@ -74,15 +78,40 @@ Do this before anything else. Output: a list of **units** = (project path, langu
 
    Anything not in the table: identify the manager from the manifest and its docs, then confirm with the user.
 3. **Detect monorepo / workspaces:** `pnpm-workspace.yaml`, `workspaces` in `package.json`, `nx.json`, `turbo.json`, `lerna.json`, `[workspace]` in `Cargo.toml`, `go.work`, `[tool.uv.workspace]`, Gradle `settings.gradle(.kts)` includes, Maven `<modules>`, `.sln` with several projects — or simply several independent manifests in subdirectories. Note whether units **share one lockfile** (one workspace) or are independent.
-4. **Also note toolchain/infra pins** you see (`.nvmrc`, `.python-version`, `.tool-versions`, `.prototools`, `rust-toolchain.toml`, `engines`, Dockerfile `FROM`, CI action versions). List them; update only if the user includes them in scope — but they matter in Phase 3 (engine requirements of new versions).
+4. **Inventory the environment** (Phase 0b steps 1–2): runtimes and toolchains, Docker files and Compose services, CI, and whether Docker is installed and running. Phase 0b decides what to update; Phase 3 uses the result for engine requirements of new versions.
 5. **Ask the user (AskUserQuestion) when any of these hold:**
    - a manager is ambiguous: no lockfile, several lockfiles in one project (e.g. `package-lock.json` + `pnpm-lock.yaml`), `packageManager` contradicts the lockfile, `requirements.txt` next to `pyproject.toml` with no clear owner, Gradle/Maven without a versions plugin;
    - the language of a unit is unclear (generated code, vendored deps, example/fixture projects that may not be "real");
    - **more than one unit exists and the user did not name a project/path in the request** → ask whether the update covers the **whole repo** or **selected projects** (multiSelect list of detected units, plus "Całość").
    If the user's request already names the project or path, use it and don't ask about scope.
-6. Present the detected units in one short list (path · language · manager · scope yes/no) before Phase 1.
+6. Present the detected units in one short list (path · language · manager · scope yes/no), plus the environment inventory, before Phase 0b.
 
 Run Phases 1–7 **per unit in scope**. Units sharing one lockfile (a JS workspace, a Cargo/uv/Go workspace) are one unit — update them together with the workspace-level command.
+
+## Phase 0b — Environment (runtimes, services, containers)
+
+Update the environment **before** the dependencies, so the dependency phases target the new runtime (`engines`, `@types/node`, wheels for the new Python). Details per technology: [references/environment.md](references/environment.md).
+
+Run it once per repo, not per unit. Skip it when the inventory is empty or the user picks `Bez zmian środowiska`. If the user asked for the environment only, run Phase 0 (without the unit-scope question) and 0b, then go straight to Phase 7.
+
+1. **Inventory.** For every runtime, tool and service, collect **all** declaration points (reference §1): version files, `engines`, `requires-python`, `go.mod`, `global.json`, Dockerfile `FROM`/`ARG`, Compose `image:`, devcontainer, CI (`node-version`, `services:`, `uses: …@vN`), Testcontainers, deploy configs. Report **drift**: e.g. `.nvmrc`, Dockerfile `FROM node:` and CI `node-version` naming three different majors.
+2. **Check the machine** (reference §3), read-only:
+   - Docker: does the repo use it (`Dockerfile*`, `Containerfile`, `compose*.y*ml`, `docker-compose*.y*ml`, `.devcontainer/`)? Is the CLI installed (`docker --version`), is Compose v2 present (`docker compose version`), is the daemon running (`docker info`)?
+   - Runtimes: installed version (`node -v`, `python --version`, …) and which version manager is present. Don't assume Unix or nvm; detect it.
+3. **Find targets** at run time, never from memory: release lines and support dates from `https://endoflife.date/api/<product>.json`, image tags from the registry (reference §2). Default policy: the newest patch of the current line always; a new major/line per reference §2 (Node: newest Active LTS; Python: newest line every dependency supports; services: never above production).
+4. **Check compatibility before touching anything** (reference §6), read-only: for each candidate target, which **currently locked** dependencies and tools don't support it. Signals: `engines` ranges in the lockfile, native addons without binaries for the new runtime, a dry-run resolution for the target Python with wheels only, framework/build-tool support matrices (Next.js, Django, Spring Boot, Gradle ↔ Java, Prisma ↔ Postgres), extension images for the target database. For every blocker find the first version that supports the target, or note that none exists.
+   - A dependency with **no** version supporting the target **blocks that target**: offer the highest target it supports instead. Never work around it with `--ignore-engines`, `engine-strict=false`, `--ignore-requires-python` or overrides without explicit consent.
+   - A dependency that has a supporting version is a **required bump** for that target: it goes into this phase with the runtime, not into the later dependency phases.
+5. **Ask (AskUserQuestion), multiSelect.** A question takes 2–4 options, so group the components: e.g. `Runtimes: Node <current> → <target>, pnpm <current> → <target>`, `Services: postgres <current> → <target> (data migration)`, `CI actions`, `Bez zmian środowiska`, with every declaration point and the step 4 result in the option description (e.g. `requires: sharp → 0.33; blocked by: foo (no version supports it), so max Node <lower>`). With more groups, split them across questions (max 4 per call). In the same call ask whatever the policy can't decide: the production version of a managed database, or whether a published library may raise its minimum runtime.
+   **Docker used but unavailable** (no CLI, or the daemon is not running even after you ask the user to start it): decide here, before applying anything. Runtimes, CI and same-line image tags may be edited file-only, with container verification marked **not done**. Stateful-service majors are **deferred**: they need a dump from the running old server. Don't install Docker.
+6. **Research the chosen majors/lines.** Dispatch `general-purpose` agents in parallel (one per ecosystem) for the official migration notes: removed/deprecated APIs and flags (Node, Python stdlib), changed defaults, SQL/config incompatibilities (Postgres release notes), and a grep of our usage. For container images, also the **image's own docs**: data paths, volume mount points, env vars, entrypoint changes (e.g. the `postgres` image moved `PGDATA` and the `VOLUME` at 18). Verify their claims in code as in Phase 3.
+7. **Apply per component**, every declaration point of that component in one go (consistency over partial bumps). Keep the tag style (variant, digest pin). Then:
+   - **Machine runtime:** switch with the detected version manager only after the user agrees; never install system-wide on your own. Then reinstall dependencies with the unit's manager so native addons and virtualenvs are rebuilt for the new runtime.
+   - **Stateful services** (Postgres, MySQL, MongoDB, Redis, Elasticsearch, …): a major bump is a data migration (reference §4). Take the dump from the old server while it still runs, before changing the tag, and store it outside the volume. Ask how to carry the data over, and never run `docker compose down -v` or remove a volume without explicit consent. Extension images (PostGIS, pgvector) and ORM/driver support must cover the target.
+8. **Verify on the new environment with the current dependencies:** the Phase 5 checks; if the repo uses Docker, also `docker compose config -q`, image build, `docker compose up -d` with healthy `docker compose ps`, and migrations applied to the upgraded database. CI-only changes can't be run locally; say they will be verified by CI.
+   - **Current dependencies fail on the new runtime** despite step 4 (native module won't build, no wheels, `engines` refuse it, behaviour change): ask the user — (a) pull the minimal dependency bumps that fix it into this phase, (b) pick a lower target, e.g. the previous LTS, or (c) postpone the environment until after Phase 6 and rerun this phase then. Add the missed signal to the report so the pre-check improves.
+   - Build the Docker image and run the native-addon code paths too: a native module can work on the host and fail in the container (other OS, libc or architecture).
+9. **Commit before Phase 1**, so dependency work starts from a clean tree. Ask for consent with the commit plan, as in Phase 6: one commit per component, with the required dependency bumps from step 4 in the same commit (listed in the body), `chore(env): bump node to <N>`, `chore(env): upgrade postgres to <N>` (data-migration steps in the body), `ci: bump GitHub Actions`. Stage only the files of that component.
 
 ## Phase 1 — Detect what's outdated
 
@@ -91,6 +120,8 @@ Run the unit's outdated check from the Phase 0 table.
 **The outdated command is not always enough.** E.g. `pnpm outdated` misses packages whose installed version resolved *below* the latest but still *within* the caret range (radix-ui pinned at 1.4.3 in the lockfile while 1.5.0 is published the same day). If the user wants `--latest` or "truly latest", compare the registry's latest version (`npm view <pkg> version`, `pip index versions <pkg>`, `cargo search <crate>`, `go list -m -versions <mod>`, …) against the version resolved in the lockfile, and bump the ranges explicitly in the manifest.
 
 Also note deprecated stubs (e.g. `@types/recharts` when recharts ≥3 ships its own types; `types-*` stubs once a Python lib ships `py.typed`) → flag for **removal**.
+
+Runtime type packages follow the runtime, not the registry: the `@types/node` major is set with the runtime in Phase 0b (= the lowest Node major the project supports). Here bump it only within that major, never to the newest published one.
 
 Categorize every package: **security** (regardless of bump size), **patch**, **minor**, **major**, **remove**. Security fixes are surfaced from changelogs and audit tools (`pnpm audit`, `npm audit`, `pip-audit`, `cargo audit`, `govulncheck`, `composer audit`, `bundle audit`, `dotnet list package --vulnerable`) — keep them in their own first commit.
 
@@ -124,7 +155,7 @@ Each agent returns, per package: version from→to, breaking changes (or "none")
 ## Phase 3 — Verify breaking-change claims in code
 
 Do NOT take agent conclusions as fact. Confirm the dangerous ones yourself:
-- **Runtime/engine bumps** (e.g. commitlint 21 needs Node ≥22; a lib dropping Python 3.9; a crate raising MSRV; `go` directive bump): check the installed runtime and the project's declared minimum (`engines`, `requires-python`, `rust-version`, `go.mod`, toolchain files from Phase 0).
+- **Runtime/engine bumps** (e.g. commitlint 21 needs Node ≥22; a lib dropping Python 3.9; a crate raising MSRV; `go` directive bump): check against the runtime **after Phase 0b** (installed and declared minimum: `engines`, `requires-python`, `rust-version`, `go.mod`, toolchain files) and the runtime in Docker images and CI. If a dependency needs more than that, keep it on its current major and list it as an open decision.
 - **Silent breaking patterns** (e.g. Zod 4.4 `.merge()` / `.base64()` / `.cuid()` / `z.undefined()`): grep the source for every pattern. Confirm `.url()` etc. only sit on real URLs.
 - **Removed/renamed APIs** (e.g. archiver v8 dropped the `archiver()` factory for `new ZipArchive()`; mailpit-api v2 changed the constructor signature): read the actual import/usage sites.
 - **Removed translation/locale keys, config options, etc.**: grep the consumers.
@@ -162,6 +193,8 @@ Fix root causes, never raise timeouts.
 
 ## Phase 6 — Commit, grouped by type
 
+Environment commits were consented and made in Phase 0b; this plan covers dependencies only. If the environment was postponed (Phase 0b step 8, option c), rerun Phase 0b after these commits, with its own consent.
+
 **Ask for consent before the first commit.** Show the commit plan — one line per commit: message + files to stage — and ask once (AskUserQuestion) whether to commit it as planned. Consent covers that plan only; any commit outside it needs a new question. If the user declines, leave the changes uncommitted and hand over the plan with ready commit messages.
 
 One commit per group, conventional commits (follow the project's commitlint rules if present). With several independent units, commit per group per unit and put the unit in the scope (`chore(deps/api): patch updates`):
@@ -183,7 +216,8 @@ After the component update, run the Phase 5 checks (lint, build, typecheck, unit
 ## Phase 7 — Report & follow-ups
 
 - Present a concise **"new features worth considering"** report for minors/majors: features we could adopt later (e.g. TanStack Form FormGroup, Tailwind scrollbar utilities, Prisma `queryPlanCacheMaxSize`) — list them, do **not** implement unless asked.
-- End with the verification summary (lint/build/typecheck/unit/E2E results per unit) and any open decisions.
+- End with the verification summary (lint/build/typecheck/unit/E2E results per unit; for the environment: which runtime/images were verified locally, what is left to CI, and container checks **not done** if Docker was unavailable) and any open decisions.
+- Environment follow-ups: where the dump from a database major upgrade is stored, drift you left on purpose, components the user deferred.
 
 ## Anti-patterns
 
@@ -195,3 +229,9 @@ After the component update, run the Phase 5 checks (lint, build, typecheck, unit
 - One giant `chore(deps)` commit — makes rollback and review impossible.
 - Increasing timeouts to make E2E pass.
 - Leaving a transitive-dep override undocumented.
+- Choosing a runtime target before checking that every locked dependency supports it, or forcing it through with `--ignore-engines` / overrides.
+- Bumping a runtime in one place only (`.nvmrc` but not Dockerfile and CI) — drift breaks prod and CI first.
+- Writing "current LTS" versions from memory instead of looking them up.
+- Bumping a database image major as a tag change, or running `docker compose down -v` to "fix" the startup error — it deletes the data.
+- Moving dev or CI past the production runtime or database version.
+- Installing runtimes or Docker system-wide without asking.

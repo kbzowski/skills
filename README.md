@@ -47,7 +47,7 @@ To pull in later changes:
 | Skill | Description |
 |-------|-------------|
 | [fix-playwright](skills/fix-playwright/) | Fix Playwright E2E failures and flakiness, verified by 3 consecutive green runs |
-| [update-deps](skills/update-deps/) | Dependency updates for any language and package manager, monorepo-aware, with changelog research and code-level verification |
+| [update-deps](skills/update-deps/) | Dependency updates for any language and package manager, monorepo-aware, with changelog research and code-level verification; optionally updates the environment (runtimes, Docker/Compose services, CI) |
 
 ### Image generation
 
